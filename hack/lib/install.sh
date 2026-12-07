@@ -81,6 +81,11 @@ function install-operator() {
   export SCYLLA_OPERATOR_FEATURE_GATES
 
   SO_INSTALL_MODE="${SO_INSTALL_MODE:-manifests}"
+  if [[ -n "${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH:-}" && "${SO_INSTALL_MODE}" != "manifests" ]]; then
+    echo "SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH is only supported when SO_INSTALL_MODE is 'manifests'" > /dev/stderr
+    exit 1
+  fi
+
   case "${SO_INSTALL_MODE}" in
       "manifests")
           if [ -z "${OPERATOR_IMAGE_REF+x}" ]; then
@@ -181,6 +186,42 @@ patches:
       kind: Deployment
       name: scylla-operator
 EOF
+
+  if [[ -n "${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH:-}" ]]; then
+    cp "${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH}" "${ARTIFACTS_DEPLOY_DIR}/operator/image-pull-secret.json"
+    cat >> "${ARTIFACTS_DEPLOY_DIR}/operator/kustomization.yaml" << EOF
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: scylla-operator
+      namespace: scylla-operator
+    spec:
+      template:
+        spec:
+          imagePullSecrets:
+          - name: image-pull-secret
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: webhook-server
+      namespace: scylla-operator
+    spec:
+      template:
+        spec:
+          imagePullSecrets:
+          - name: image-pull-secret
+secretGenerator:
+- name: image-pull-secret
+  namespace: scylla-operator
+  type: kubernetes.io/dockerconfigjson
+  files:
+  - .dockerconfigjson=image-pull-secret.json
+generatorOptions:
+  disableNameSuffixHash: true
+EOF
+  fi
 
   kubectl kustomize --load-restrictor=LoadRestrictionsNone "${ARTIFACTS_DEPLOY_DIR}/operator" | kubectl_create -n=scylla-operator -f=-
 }
@@ -325,6 +366,11 @@ function install-scylladb-manager() {
     exit 1
   fi
 
+  if [[ -n "${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH:-}" && "${SO_INSTALL_MODE:-manifests}" != "manifests" ]]; then
+    echo "SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH is only supported when SO_INSTALL_MODE is 'manifests'" > /dev/stderr
+    exit 1
+  fi
+
   if [ -z "${ARTIFACTS_DEPLOY_DIR+x}" ]; then
     echo "ARTIFACTS_DEPLOY_DIR must be set" > /dev/stderr
     exit 1
@@ -380,6 +426,18 @@ function _install-scylladb-manager-manifests() {
 
   if [[ -n "${scyllacluster_scylla_args}" ]]; then
     yq e --inplace ".spec.scyllaArgs = \"${scyllacluster_scylla_args}\"" "${ARTIFACTS_DEPLOY_DIR}/manager/50_scyllacluster.yaml"
+  fi
+
+  if [[ -n "${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH:-}" ]]; then
+    # The manifests are created in the order of their file names, so the Secret comes after the namespace and before
+    # the workloads that use it.
+    kubectl create secret generic image-pull-secret \
+      --namespace=scylla-manager \
+      --type=kubernetes.io/dockerconfigjson \
+      --from-file=.dockerconfigjson="${SO_IMAGE_PULL_SECRET_DOCKER_CONFIG_PATH}" \
+      --dry-run=client -o=yaml > "${ARTIFACTS_DEPLOY_DIR}/manager/10_image-pull-secret.secret.yaml"
+    yq e --inplace '.spec.template.spec.imagePullSecrets = [{"name": "image-pull-secret"}]' "${ARTIFACTS_DEPLOY_DIR}/manager/50_manager_deployment.yaml"
+    yq e --inplace '.spec.imagePullSecrets = [{"name": "image-pull-secret"}]' "${ARTIFACTS_DEPLOY_DIR}/manager/50_scyllacluster.yaml"
   fi
 
   kubectl_create -f "${ARTIFACTS_DEPLOY_DIR}"/manager

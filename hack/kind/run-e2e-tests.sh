@@ -118,10 +118,21 @@ source "${repo_root}/hack/.ci/run-e2e-shared.env.sh"
 # In the multi-datacenter suite every worker entry points at this very cluster through the internal kubeconfig, which
 # is not resolvable from the host. The artifacts are gathered once, for the only cluster there is, instead of through
 # gather-artifacts-on-exit, which would also run a must-gather per worker entry and fail on each.
-trap 'ec=$?; gather-artifacts "${ARTIFACTS}/must-gather/cluster"; cleanup-bg-jobs "${ec}"; rm -rf "${KUBECONFIG}" "${IN_CLUSTER_KUBECONFIG}" ${worker_assets_dir:+"${worker_assets_dir}"}' EXIT
+trap 'ec=$?; gather-artifacts "${ARTIFACTS}/must-gather/cluster"; cleanup-bg-jobs "${ec}"; rm -rf "${KUBECONFIG}" "${IN_CLUSTER_KUBECONFIG}" ${worker_assets_dir:+"${worker_assets_dir}"} ${SO_PRIVATE_REGISTRY_DOCKER_CONFIG_PATH:+"${SO_PRIVATE_REGISTRY_DOCKER_CONFIG_PATH}"}' EXIT
 trap gracefully-shutdown-e2es INT
 
 build-and-push-operator-image "${repo_root}" SO_IMAGE
+
+# The e2e and must-gather Pods keep pulling the operator image from the anonymous registry, so that artifacts are
+# gathered even when pulling from the private registry fails. The tests get the references of the images in the
+# private registry, the same ones cluster-setup.sh installed the operator with.
+if [[ "${SO_KIND_PRIVATE_REGISTRY:-false}" == "true" ]]; then
+  push-images-to-kind-private-registry "${repo_root}" "${SO_IMAGE}" private_operator_image_ref
+
+  SO_PRIVATE_REGISTRY_DOCKER_CONFIG_PATH="$( mktemp --suffix ".json" )"
+  export SO_PRIVATE_REGISTRY_DOCKER_CONFIG_PATH
+  write-kind-private-registry-docker-config "${SO_PRIVATE_REGISTRY_DOCKER_CONFIG_PATH}"
+fi
 
 # Use 'standard' storage class that comes with KinD by default.
 SO_SCYLLACLUSTER_STORAGECLASS_NAME="standard"
