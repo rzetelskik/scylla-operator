@@ -11,6 +11,7 @@ import (
 	g "github.com/onsi/ginkgo/v2"
 	o "github.com/onsi/gomega"
 	scyllav1alpha1 "github.com/scylladb/scylla-operator/pkg/api/scylla/v1alpha1"
+	"github.com/scylladb/scylla-operator/pkg/controllerhelpers"
 	"github.com/scylladb/scylla-operator/pkg/naming"
 	"github.com/scylladb/scylla-operator/test/e2e/framework"
 	"github.com/scylladb/scylla-operator/test/e2e/utils"
@@ -78,6 +79,35 @@ var _ = g.Describe("ScyllaDBDatacenter with a private registry", framework.Suite
 		for _, pod := range pods {
 			o.Expect(pod.Spec.ImagePullSecrets).To(o.Equal(imagePullSecrets))
 			expectImagesInPrivateRegistry(podImages(pod)...)
+		}
+	})
+
+	g.It("should complete cleanup Jobs using its image pull secrets", func(ctx g.SpecContext) {
+		imagePullSecrets := createPullSecret(ctx)
+
+		framework.By("Creating a ScyllaDBDatacenter with image pull secrets")
+		sdc := createScyllaDBDatacenter(ctx, imagePullSecrets)
+
+		// A new node has never been cleaned up, so every node gets a cleanup Job, and the ScyllaDBDatacenter only
+		// rolls out once the Jobs complete.
+		framework.By("Waiting for the ScyllaDBDatacenter to roll out")
+		rolloutCtx, rolloutCtxCancel := utilsv1alpha1.ContextForRollout(ctx, sdc)
+		defer rolloutCtxCancel()
+		sdc, err := controllerhelpers.WaitForScyllaDBDatacenterState(rolloutCtx, f.ScyllaClient().ScyllaV1alpha1().ScyllaDBDatacenters(f.Namespace()), sdc.Name, controllerhelpers.WaitForStateOptions{}, utilsv1alpha1.IsScyllaDBDatacenterRolledOut)
+		o.Expect(err).NotTo(o.HaveOccurred())
+
+		framework.By("Verifying every node has been cleaned up")
+		memberServices, err := f.KubeClient().CoreV1().Services(f.Namespace()).List(ctx, metav1.ListOptions{
+			LabelSelector: labels.SelectorFromSet(map[string]string{
+				naming.ClusterNameLabel:       sdc.Name,
+				naming.ScyllaServiceTypeLabel: string(naming.ScyllaServiceTypeMember),
+			}).String(),
+		})
+		o.Expect(err).NotTo(o.HaveOccurred())
+		o.Expect(memberServices.Items).To(o.HaveLen(int(utilsv1alpha1.GetNodeCount(sdc))))
+		for _, svc := range memberServices.Items {
+			o.Expect(svc.Annotations).To(o.HaveKeyWithValue(naming.LastCleanedUpTokenRingHashAnnotation, svc.Annotations[naming.CurrentTokenRingHashAnnotation]))
+			o.Expect(svc.Annotations[naming.LastCleanedUpTokenRingHashAnnotation]).NotTo(o.Equal(naming.LastCleanedUpTokenRingHashAnnotationValueNeverCleanedUp))
 		}
 	})
 

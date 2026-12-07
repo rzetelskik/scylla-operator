@@ -18,6 +18,10 @@
   `scyllaDBManagerAgent.customConfigSecretRef` of a rack or of `rackTemplate` when `rackTemplate` is set. Previously
   the agents silently ran with the default config. `ScyllaCluster` wasn't affected.
   [#3828](https://github.com/scylladb/scylla-operator/pull/3828)
+- Cleanup Jobs now use the image pull secrets of their `ScyllaDBDatacenter` (`spec.imagePullSecrets` of a
+  `ScyllaCluster`). Previously they couldn't pull the operator image from a private registry and the cleanup never
+  ran. A cleanup Job stuck in `ImagePullBackOff` is replaced after the upgrade.
+  [#3865](https://github.com/scylladb/scylla-operator/pull/3865)
 
 ## [1.23.0](https://github.com/scylladb/scylla-operator/releases/tag/v1.23.0)
 
